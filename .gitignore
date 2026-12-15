@@ -34,3 +34,6 @@ npm-debug.log*
 # Local tooling artifacts
 .claude-prompt.txt
 .claude-setup.log
+
+# Claude CLI run artifacts
+.claude-*

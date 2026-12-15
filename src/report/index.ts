@@ -2,6 +2,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { renderHtmlReport } from './html';
 import type { Locale } from './i18n';
+import { t } from './i18n';
 import { renderJsonReport, type ReportModel } from './model';
 import { renderPdfFromHtml } from './pdf';
 
@@ -43,7 +44,7 @@ export async function writeReports(
 
     if (opts.pdf) {
       const pdfName = `report.${locale}.pdf`;
-      await writeFile(path.join(dir, pdfName), await renderPdfFromHtml(html));
+      await writeFile(path.join(dir, pdfName), await renderPdfFromHtml(html, { brandName: model.branding.name, pageLabel: t(locale, 'footer.page') }));
       out.push({ format: 'pdf', locale, relativePath: path.join(folder, pdfName) });
     }
   }

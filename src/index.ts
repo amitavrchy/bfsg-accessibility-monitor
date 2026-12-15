@@ -1,3 +1,4 @@
+import "./config/loadEnvFile";
 import { buildServer } from './api/server';
 import { env } from './config/env';
 import { disconnectPrisma } from './db/prisma';

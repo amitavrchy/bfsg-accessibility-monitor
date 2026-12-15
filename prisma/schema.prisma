@@ -1,5 +1,6 @@
 // Prisma schema for bfsg-accessibility-monitor.
-// Multi-tenant: every Site belongs to exactly one Client (tenant).
+// Multi-tenant: Agency (white-label partner, optional) -> Client (shop operator) -> Site.
+// Every Site belongs to exactly one Client. A Client may belong to an Agency or be a direct customer.
 
 generator client {
   provider = "prisma-client-js"
@@ -33,8 +34,14 @@ enum PageType {
   HOME
   CATEGORY
   PRODUCT
+  SEARCH
   CART
   CHECKOUT
+  ACCESSIBILITY
+  IMPRINT
+  PRIVACY
+  TERMS
+  WITHDRAWAL
   OTHER
 }
 
@@ -46,8 +53,12 @@ enum Impact {
 }
 
 enum IssueChange {
+  /// Not present in the previous completed scan, and never seen before.
   NEW
+  /// Present in the previous completed scan as well.
   PERSISTING
+  /// Was resolved in the previous scan but seen in an earlier one: it came back.
+  REGRESSED
 }
 
 enum ReportFormat {
@@ -56,33 +67,117 @@ enum ReportFormat {
   PDF
 }
 
-/// Tenant: an end customer (shop operator) or an agency partner's customer.
-model Client {
-  id        String   @id @default(cuid())
-  name      String
-  slug      String   @unique
-  /// Hashed in a later iteration (TODO). Used for tenant-scoped API access.
-  apiKey    String   @unique
-  locale    String   @default("de")
-  /// Optional white-label partner (agency) owning this client.
-  partnerId String?
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+enum ApiKeyRole {
+  /// Access to the agency and all of its clients/sites.
+  AGENCY
+  /// Access to a single client and its sites.
+  CLIENT
+}
 
-  sites Site[]
+enum ApiKeyScope {
+  FULL
+  READ_ONLY
+}
+
+enum NotificationChannel {
+  EMAIL
+  WEBHOOK
+}
+
+enum NotificationStatus {
+  PENDING
+  SENT
+  /// SMTP not configured: the e-mail was rendered, stored and logged instead of sent.
+  LOGGED
+  FAILED
+}
+
+/// White-label partner (Shopify/Shopware/Woo agency) reselling audits + monitoring.
+model Agency {
+  id                String   @id @default(cuid())
+  name              String
+  slug              String   @unique
+  // --- Branding (white-label) ---
+  brandName         String?
+  logoUrl           String?
+  primaryColor      String?
+  contactEmail      String?
+  contactPhone      String?
+  website           String?
+  footerText        String?
+  // --- Notifications (receive copies for all clients) ---
+  notifyEmails      String[] @default([])
+  webhookUrl        String?
+  webhookSecret     String?
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  clients Client[]
+  apiKeys ApiKey[]
+}
+
+/// Tenant: a shop operator, either direct customer or customer of an agency.
+model Client {
+  id            String   @id @default(cuid())
+  agencyId      String?
+  name          String
+  slug          String   @unique
+  locale        String   @default("de")
+  contactEmail  String?
+  notifyEmails  String[] @default([])
+  webhookUrl    String?
+  webhookSecret String?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  agency  Agency?  @relation(fields: [agencyId], references: [id], onDelete: Restrict)
+  sites   Site[]
+  apiKeys ApiKey[]
+
+  @@index([agencyId])
+}
+
+/// API keys are stored as SHA-256 hash only; the plaintext key is shown exactly once on creation.
+model ApiKey {
+  id         String      @id @default(cuid())
+  name       String
+  /// First characters of the key (e.g. "bfsg_ab12cd34") for identification in UIs/logs.
+  prefix     String
+  hash       String      @unique
+  role       ApiKeyRole
+  scope      ApiKeyScope @default(FULL)
+  agencyId   String?
+  clientId   String?
+  lastUsedAt DateTime?
+  revokedAt  DateTime?
+  createdAt  DateTime    @default(now())
+
+  agency Agency? @relation(fields: [agencyId], references: [id], onDelete: Cascade)
+  client Client? @relation(fields: [clientId], references: [id], onDelete: Cascade)
+
+  @@index([agencyId])
+  @@index([clientId])
 }
 
 model Site {
-  id        String   @id @default(cuid())
-  clientId  String
-  name      String
-  baseUrl   String
-  platform  Platform @default(GENERIC)
+  id             String   @id @default(cuid())
+  clientId       String
+  name           String
+  baseUrl        String
+  platform       Platform @default(GENERIC)
   /// Optional explicit URL overrides per page type, e.g. {"product": "/products/foo"}.
-  pageHints Json?
-  active    Boolean  @default(true)
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  pageHints      Json?
+  /// Per-site page limit (falls back to SCAN_MAX_PAGES).
+  maxPages       Int?
+  /// The site owner may explicitly allow scanning robots-disallowed journey pages (cart/checkout).
+  respectRobots  Boolean  @default(true)
+  /// Manual checklist results: { [checkId]: { status, note, updatedAt } }.
+  manualChecks   Json?
+  /// Manual inputs for the accessibility statement draft (organisation, contact, ...).
+  statementInput Json?
+  active         Boolean  @default(true)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
 
   client   Client    @relation(fields: [clientId], references: [id], onDelete: Cascade)
   scans    Scan[]
@@ -97,6 +192,7 @@ model Schedule {
   siteId    String    @unique
   /// Cron expression; default monthly (1st, 03:00).
   cron      String    @default("0 3 1 * *")
+  timezone  String    @default("Europe/Berlin")
   active    Boolean   @default(true)
   lastRunAt DateTime?
   createdAt DateTime  @default(now())
@@ -111,19 +207,26 @@ model Scan {
   status         ScanStatus  @default(QUEUED)
   trigger        ScanTrigger @default(MANUAL)
   previousScanId String?
-  /// Aggregated counts + diff summary (new/resolved/persisting).
+  /// Detected platform at scan time.
+  platform       Platform?
+  /// Aggregated counts, score + diff summary (new/resolved/persisting/regressed).
   summary        Json?
+  /// Crawl metadata: consent banner, cart, robots, legal pages, accessibility statement check.
+  meta           Json?
+  attempts       Int         @default(0)
   error          String?
   startedAt      DateTime?
   finishedAt     DateTime?
   createdAt      DateTime    @default(now())
 
-  site    Site     @relation(fields: [siteId], references: [id], onDelete: Cascade)
-  pages   Page[]
-  issues  Issue[]
-  reports Report[]
+  site          Site           @relation(fields: [siteId], references: [id], onDelete: Cascade)
+  pages         Page[]
+  issues        Issue[]
+  reports       Report[]
+  notifications Notification[]
 
   @@index([siteId, createdAt])
+  @@index([status])
 }
 
 model Page {
@@ -134,6 +237,8 @@ model Page {
   title      String?
   httpStatus Int?
   error      String?
+  notes      String[] @default([])
+  durationMs Int?
   createdAt  DateTime @default(now())
 
   scan   Scan    @relation(fields: [scanId], references: [id], onDelete: Cascade)
@@ -154,6 +259,7 @@ model Issue {
   selector     String
   html         String?
   help         String
+  description  String?
   helpUrl      String?
   change       IssueChange @default(NEW)
   createdAt    DateTime    @default(now())
@@ -162,6 +268,8 @@ model Issue {
   page Page @relation(fields: [pageId], references: [id], onDelete: Cascade)
 
   @@index([scanId, fingerprint])
+  @@index([scanId, impact])
+  @@index([scanId, change])
 }
 
 model Report {
@@ -176,4 +284,25 @@ model Report {
   scan Scan @relation(fields: [scanId], references: [id], onDelete: Cascade)
 
   @@unique([scanId, locale, format])
+}
+
+/// Outbound notification (e-mail or webhook) with delivery state; delivery runs in the "notify" queue.
+model Notification {
+  id        String              @id @default(cuid())
+  scanId    String?
+  event     String
+  channel   NotificationChannel
+  target    String
+  status    NotificationStatus  @default(PENDING)
+  attempts  Int                 @default(0)
+  subject   String?
+  payload   Json
+  error     String?
+  sentAt    DateTime?
+  createdAt DateTime            @default(now())
+
+  scan Scan? @relation(fields: [scanId], references: [id], onDelete: SetNull)
+
+  @@index([scanId])
+  @@index([status])
 }

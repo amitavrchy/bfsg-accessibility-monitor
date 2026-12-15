@@ -37,3 +37,14 @@ describe('diffScans', () => {
     expect(diffScans([before], [after]).summary.persisting).toBe(1);
   });
 });
+
+describe('diffScans regressions', () => {
+  it('classifies issues seen in older scans as regressed, not new', () => {
+    const a = makeIssue('image-alt', 'img.a');
+    const b = makeIssue('link-name', 'a.b');
+    const c = makeIssue('label', 'input.c');
+    const d = diffScans([a], [a, b, c], new Set([b.fingerprint]));
+    expect(d.summary).toMatchObject({ new: 1, regressed: 1, persisting: 1, resolved: 0 });
+    expect(d.regressedIssues[0].ruleId).toBe('link-name');
+  });
+});

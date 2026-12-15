@@ -53,3 +53,42 @@ export async function runAxe(page: Page, pageType: PageType): Promise<ScannedIss
   const results = await new AxeBuilder({ page }).withTags(AXE_WCAG21AA_TAGS).analyze();
   return normalizeViolations(results.violations as AxeViolationLike[], page.url(), pageType);
 }
+
+export const REFLOW_RULE_ID = 'reflow-horizontal-scroll';
+/** Viewport width (CSS px) for the WCAG 1.4.10 reflow check. */
+export const REFLOW_WIDTH = 320;
+
+/** Build the synthetic reflow issue. Pure. `scrollWidth` is the measured document width at 320 px. */
+export function reflowIssue(pageUrl: string, pageType: PageType, scrollWidth: number): ScannedIssue | null {
+  // Small tolerance for scrollbars / sub-pixel rounding.
+  if (scrollWidth <= REFLOW_WIDTH + 20) return null;
+  return {
+    ruleId: REFLOW_RULE_ID,
+    impact: 'serious',
+    help: `Content requires horizontal scrolling at ${REFLOW_WIDTH} CSS px width (document width ${scrollWidth}px)`,
+    description: 'Ensures content reflows without two-dimensional scrolling at a width equivalent to 320 CSS pixels (400% zoom).',
+    selector: 'html',
+    pageUrl,
+    pageType,
+    wcag: ['1.4.10'],
+    fingerprint: issueFingerprint(REFLOW_RULE_ID, pageUrl, 'html'),
+  };
+}
+
+/**
+ * Automated hint for WCAG 1.4.10 (Reflow): render at 320 px width and measure horizontal overflow.
+ * Restores the original viewport afterwards. Manual verification is still required.
+ */
+export async function runReflowCheck(page: Page, pageType: PageType): Promise<ScannedIssue | null> {
+  const original = page.viewportSize();
+  try {
+    await page.setViewportSize({ width: REFLOW_WIDTH, height: 720 });
+    await page.waitForTimeout(800);
+    const width = (await page.evaluate(
+      'Math.max(document.documentElement.scrollWidth, document.body ? document.body.scrollWidth : 0)',
+    )) as number;
+    return reflowIssue(page.url(), pageType, width);
+  } finally {
+    if (original) await page.setViewportSize(original).catch(() => undefined);
+  }
+}

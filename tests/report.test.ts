@@ -13,8 +13,8 @@ describe('i18n', () => {
   });
 
   it('translates and interpolates', () => {
-    expect(t('de', 'summary.issues')).toBe('Gefundene Probleme');
-    expect(t('en', 'summary.issues')).toBe('Issues found');
+    expect(t('de', 'summary.issues')).toBe('Gefundene Probleme (betroffene Elemente)');
+    expect(t('en', 'summary.issues')).toBe('Issues found (affected elements)');
     expect(t('de', 'report.subtitle', { siteUrl: 'https://x.de' })).toBe('Automatisierte Prüfung von https://x.de');
     expect(t('en', 'pages.error', {})).toContain('{error}');
   });
@@ -29,12 +29,12 @@ describe('buildReportModel', () => {
 
   it('aggregates totals, criteria and sorts issues by impact', () => {
     const model = buildReportModel(makeScan(issues), { siteName: 'Example Shop', locale: 'de', now });
-    expect(model.totals).toEqual({ pages: 3, issues: 3, byImpact: { critical: 1, serious: 1, moderate: 0, minor: 1 } });
+    expect(model.totals).toMatchObject({ pages: 3, pagesFailed: 1, issues: 3, uniqueRules: 3, byImpact: { critical: 1, serious: 1, moderate: 0, minor: 1 } });
     expect(model.criteria.map((c) => c.id)).toEqual(['1.1.1', '1.4.3', '2.4.4', '4.1.2']);
     expect(model.criteria[1]).toMatchObject({ level: 'AA', en301549: '9.1.4.3' });
     expect(model.pages[0].issues.map((i) => i.impact)).toEqual(['critical', 'serious', 'minor']);
     expect(model.diff).toBeUndefined();
-    expect(JSON.parse(renderJsonReport(model)).schemaVersion).toBe(1);
+    expect(JSON.parse(renderJsonReport(model)).schemaVersion).toBe(2);
   });
 
   it('flags new issues when a diff is provided', () => {

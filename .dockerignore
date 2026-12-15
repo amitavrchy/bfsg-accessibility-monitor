@@ -1,0 +1,15 @@
+node_modules
+dist
+storage
+coverage
+.git
+.env
+.env.*
+!.env.example
+.claude-*
+*.log
+docs
+tests
+playwright-report
+test-results
+.DS_Store

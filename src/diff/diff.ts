@@ -8,15 +8,20 @@ export interface DiffableIssue {
   impact: Impact;
 }
 
+export type IssueChangeKind = 'new' | 'persisting' | 'regressed';
+
 export interface ScanDiff<T extends DiffableIssue> {
   newIssues: T[];
   resolvedIssues: T[];
   persistingIssues: T[];
+  /** Not in the previous scan, but seen in an earlier scan: the issue came back. */
+  regressedIssues: T[];
   summary: {
     new: number;
     resolved: number;
     persisting: number;
-    /** current-scan totals per impact */
+    regressed: number;
+    /** current-scan totals per impact (unique fingerprints) */
     byImpact: Record<Impact, number>;
     /** positive = more issues than before */
     netChange: number;
@@ -31,18 +36,30 @@ function uniqueByFingerprint<T extends DiffableIssue>(issues: T[]): Map<string, 
 
 /**
  * Compare the issues of the previous scan with the current scan.
- * - new:        in current, not in previous
+ * - new:        in current, not in previous, never seen in `history`
+ * - regressed:  in current, not in previous, but present in an older scan (`history`)
  * - resolved:   in previous, not in current
  * - persisting: in both (returned from the current scan)
  * Duplicate fingerprints within one scan are collapsed.
+ *
+ * @param history fingerprints seen in completed scans *before* the previous one.
  */
-export function diffScans<T extends DiffableIssue>(previous: T[] | null | undefined, current: T[]): ScanDiff<T> {
+export function diffScans<T extends DiffableIssue>(
+  previous: T[] | null | undefined,
+  current: T[],
+  history: ReadonlySet<string> = new Set(),
+): ScanDiff<T> {
   const prev = uniqueByFingerprint(previous ?? []);
   const curr = uniqueByFingerprint(current);
 
   const newIssues: T[] = [];
   const persistingIssues: T[] = [];
-  for (const [fp, issue] of curr) (prev.has(fp) ? persistingIssues : newIssues).push(issue);
+  const regressedIssues: T[] = [];
+  for (const [fp, issue] of curr) {
+    if (prev.has(fp)) persistingIssues.push(issue);
+    else if (history.has(fp)) regressedIssues.push(issue);
+    else newIssues.push(issue);
+  }
 
   const resolvedIssues = [...prev.entries()].filter(([fp]) => !curr.has(fp)).map(([, i]) => i);
 
@@ -53,12 +70,23 @@ export function diffScans<T extends DiffableIssue>(previous: T[] | null | undefi
     newIssues,
     resolvedIssues,
     persistingIssues,
+    regressedIssues,
     summary: {
       new: newIssues.length,
       resolved: resolvedIssues.length,
       persisting: persistingIssues.length,
+      regressed: regressedIssues.length,
       byImpact,
       netChange: curr.size - prev.size,
     },
   };
+}
+
+/** Index a diff for O(1) lookups. */
+export function changeIndex<T extends DiffableIssue>(diff: ScanDiff<T>): Map<string, IssueChangeKind> {
+  const m = new Map<string, IssueChangeKind>();
+  for (const i of diff.newIssues) m.set(i.fingerprint, 'new');
+  for (const i of diff.persistingIssues) m.set(i.fingerprint, 'persisting');
+  for (const i of diff.regressedIssues) m.set(i.fingerprint, 'regressed');
+  return m;
 }

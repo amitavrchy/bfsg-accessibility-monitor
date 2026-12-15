@@ -1,6 +1,6 @@
 {
   "name": "bfsg-accessibility-monitor",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "BFSG/EAA accessibility audit & monthly monitoring for B2C e-commerce shops (Shopify, Shopware, WooCommerce).",
   "license": "UNLICENSED",
@@ -23,23 +23,35 @@
     "prisma:migrate": "prisma migrate dev",
     "prisma:studio": "prisma studio",
     "playwright:install": "playwright install chromium",
-    "services:up": "docker compose up -d",
-    "services:down": "docker compose down"
+    "services:up": "docker-compose up -d postgres redis",
+    "services:down": "docker-compose down",
+    "prisma:deploy": "prisma migrate deploy",
+    "docker:build": "docker build -t bfsg-monitor .",
+    "statement:local": "tsx src/cli/statement.ts"
   },
   "dependencies": {
     "@axe-core/playwright": "^4.14.1",
+    "@fastify/swagger": "^9.10.0",
+    "@fastify/swagger-ui": "^6.1.5",
     "@prisma/client": "^6.19.3",
     "bullmq": "^5.81.6",
+    "cron-parser": "^5.10.7",
     "fastify": "^5.12.9",
+    "nodemailer": "^10.6.7",
     "pino": "^9.14.0",
     "playwright": "^1.66.0",
-    "zod": "^3.25.76"
+    "prisma": "^6.19.3",
+    "zod": "^3.25.76",
+    "zod-to-json-schema": "^3.25.2"
   },
   "devDependencies": {
     "@types/node": "^22.20.8",
-    "prisma": "^6.19.3",
+    "@types/nodemailer": "^8.0.2",
     "tsx": "^4.23.16",
     "typescript": "~5.9",
     "vitest": "^3.2.7"
+  },
+  "prisma": {
+    "schema": "prisma/schema.prisma"
   }
 }

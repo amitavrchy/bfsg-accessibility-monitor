@@ -1,32 +1,66 @@
+import { CronExpressionParser } from 'cron-parser';
 import { prisma } from '../db/prisma';
 import { logger } from '../lib/logger';
-import { enqueueScan, getSchedulerQueue } from '../queue/queues';
+import { getSchedulerQueue } from '../queue/queues';
+import { createAndEnqueueScan, ScanAlreadyActiveError } from '../scans/create';
 
-export const MONTHLY_SCHEDULER_ID = 'monthly-monitoring';
+const PREFIX = 'schedule:';
 
-/** Register (idempotently) the repeatable job that triggers monthly monitoring. */
-export async function registerMonthlyScheduler(cron: string): Promise<void> {
-  await getSchedulerQueue().upsertJobScheduler(MONTHLY_SCHEDULER_ID, { pattern: cron, tz: 'Europe/Berlin' }, {
-    name: 'run-monthly-monitoring',
-  });
-  logger.info({ cron }, 'monthly monitoring scheduler registered');
+export function isValidCron(pattern: string, tz = 'Europe/Berlin'): boolean {
+  try {
+    new Intl.DateTimeFormat('en', { timeZone: tz });
+    CronExpressionParser.parse(pattern, { tz });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /**
- * Enqueue a SCHEDULED scan for every active site with an active schedule.
- * TODO: honour per-site Schedule.cron (currently a single global cron triggers all active schedules).
+ * Reconcile BullMQ job schedulers with the Schedule table: one scheduler per active site schedule using
+ * that schedule's cron + timezone; schedulers of deleted/inactive/changed schedules are removed.
+ * Idempotent; called on worker start and periodically so API changes take effect.
  */
-export async function runMonthlyMonitoring(): Promise<number> {
-  const db = prisma();
-  const schedules = await db.schedule.findMany({
-    where: { active: true, site: { active: true } },
-    select: { id: true, siteId: true },
-  });
+export async function syncSchedules(): Promise<{ upserted: number; removed: number }> {
+  const queue = getSchedulerQueue();
+  const schedules = await prisma().schedule.findMany({ where: { active: true, site: { active: true } } });
+  const wanted = new Set<string>();
+  let upserted = 0;
   for (const s of schedules) {
-    const scan = await db.scan.create({ data: { siteId: s.siteId, trigger: 'SCHEDULED' } });
-    await enqueueScan(scan.id);
-    await db.schedule.update({ where: { id: s.id }, data: { lastRunAt: new Date() } });
+    if (!isValidCron(s.cron, s.timezone)) {
+      logger.warn({ scheduleId: s.id, cron: s.cron }, 'invalid cron, schedule skipped');
+      continue;
+    }
+    const id = `${PREFIX}${s.id}`;
+    wanted.add(id);
+    await queue.upsertJobScheduler(id, { pattern: s.cron, tz: s.timezone }, { name: 'scheduled-scan', data: { scheduleId: s.id } });
+    upserted++;
   }
-  logger.info({ count: schedules.length }, 'scheduled scans enqueued');
-  return schedules.length;
+  let removed = 0;
+  for (const js of await queue.getJobSchedulers(0, -1)) {
+    if (js.key.startsWith(PREFIX) && !wanted.has(js.key)) {
+      await queue.removeJobScheduler(js.key);
+      removed++;
+    }
+  }
+  return { upserted, removed };
+}
+
+/** Handler for a scheduler tick: enqueue a SCHEDULED scan for the site (skipped if one is already active). */
+export async function runScheduledScan(scheduleId: string): Promise<string | null> {
+  const db = prisma();
+  const s = await db.schedule.findUnique({ where: { id: scheduleId }, include: { site: true } });
+  if (!s || !s.active || !s.site.active) return null;
+  try {
+    const scan = await createAndEnqueueScan(s.siteId, 'SCHEDULED');
+    await db.schedule.update({ where: { id: s.id }, data: { lastRunAt: new Date() } });
+    logger.info({ scheduleId, siteId: s.siteId, scanId: scan.id }, 'scheduled scan enqueued');
+    return scan.id;
+  } catch (err) {
+    if (err instanceof ScanAlreadyActiveError) {
+      logger.warn({ scheduleId, scanId: err.scanId }, 'scheduled scan skipped: previous scan still active');
+      return null;
+    }
+    throw err;
+  }
 }

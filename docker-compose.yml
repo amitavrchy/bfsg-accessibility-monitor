@@ -1,3 +1,10 @@
+# Local services for bfsg-accessibility-monitor.
+#   docker-compose up -d                  -> postgres + redis only
+#   docker-compose --profile app up -d    -> additionally api + worker (built from ./Dockerfile)
+# Host ports are deliberately non-standard (55433 / 56379) to avoid clashing with other local
+# Postgres/Redis instances, and bound to 127.0.0.1 only.
+name: bfsg-monitor
+
 services:
   postgres:
     image: postgres:16-alpine
@@ -7,7 +14,7 @@ services:
       POSTGRES_PASSWORD: change-me
       POSTGRES_DB: bfsg_monitor
     ports:
-      - "5432:5432"
+      - "127.0.0.1:55433:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -19,9 +26,10 @@ services:
   redis:
     image: redis:7-alpine
     restart: unless-stopped
-    command: ["redis-server", "--appendonly", "yes"]
+    # BullMQ requires noeviction so queued jobs are never evicted under memory pressure.
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction"]
     ports:
-      - "6379:6379"
+      - "127.0.0.1:56379:6379"
     volumes:
       - redisdata:/data
     healthcheck:
@@ -30,6 +38,49 @@ services:
       timeout: 5s
       retries: 10
 
+  api:
+    profiles: ["app"]
+    build: .
+    image: bfsg-monitor:latest
+    command: ["sh", "-c", "npx prisma migrate deploy && node dist/index.js"]
+    env_file: [.env]
+    environment:
+      DATABASE_URL: postgresql://bfsg:change-me@postgres:5432/bfsg_monitor?schema=public
+      REDIS_URL: redis://redis:6379
+      PORT: "3000"
+      REPORTS_DIR: /app/storage/reports
+    ports:
+      - "127.0.0.1:3100:3000"
+    volumes:
+      - reports:/app/storage
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    restart: unless-stopped
+
+  worker:
+    profiles: ["app"]
+    image: bfsg-monitor:latest
+    build: .
+    command: ["node", "dist/worker/index.js"]
+    env_file: [.env]
+    environment:
+      DATABASE_URL: postgresql://bfsg:change-me@postgres:5432/bfsg_monitor?schema=public
+      REDIS_URL: redis://redis:6379
+      REPORTS_DIR: /app/storage/reports
+    volumes:
+      - reports:/app/storage
+    # Chromium needs a larger /dev/shm than Docker's 64 MB default.
+    shm_size: "1gb"
+    init: true
+    stop_grace_period: 90s
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      api: { condition: service_started }
+    restart: unless-stopped
+
 volumes:
   pgdata:
   redisdata:
+  reports:
