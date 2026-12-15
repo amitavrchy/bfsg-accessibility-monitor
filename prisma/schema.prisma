@@ -1,0 +1,179 @@
+// Prisma schema for bfsg-accessibility-monitor.
+// Multi-tenant: every Site belongs to exactly one Client (tenant).
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Platform {
+  SHOPIFY
+  SHOPWARE
+  WOOCOMMERCE
+  GENERIC
+}
+
+enum ScanStatus {
+  QUEUED
+  RUNNING
+  COMPLETED
+  FAILED
+}
+
+enum ScanTrigger {
+  MANUAL
+  SCHEDULED
+}
+
+enum PageType {
+  HOME
+  CATEGORY
+  PRODUCT
+  CART
+  CHECKOUT
+  OTHER
+}
+
+enum Impact {
+  MINOR
+  MODERATE
+  SERIOUS
+  CRITICAL
+}
+
+enum IssueChange {
+  NEW
+  PERSISTING
+}
+
+enum ReportFormat {
+  JSON
+  HTML
+  PDF
+}
+
+/// Tenant: an end customer (shop operator) or an agency partner's customer.
+model Client {
+  id        String   @id @default(cuid())
+  name      String
+  slug      String   @unique
+  /// Hashed in a later iteration (TODO). Used for tenant-scoped API access.
+  apiKey    String   @unique
+  locale    String   @default("de")
+  /// Optional white-label partner (agency) owning this client.
+  partnerId String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  sites Site[]
+}
+
+model Site {
+  id        String   @id @default(cuid())
+  clientId  String
+  name      String
+  baseUrl   String
+  platform  Platform @default(GENERIC)
+  /// Optional explicit URL overrides per page type, e.g. {"product": "/products/foo"}.
+  pageHints Json?
+  active    Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  client   Client    @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  scans    Scan[]
+  schedule Schedule?
+
+  @@unique([clientId, baseUrl])
+  @@index([clientId])
+}
+
+model Schedule {
+  id        String    @id @default(cuid())
+  siteId    String    @unique
+  /// Cron expression; default monthly (1st, 03:00).
+  cron      String    @default("0 3 1 * *")
+  active    Boolean   @default(true)
+  lastRunAt DateTime?
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+
+  site Site @relation(fields: [siteId], references: [id], onDelete: Cascade)
+}
+
+model Scan {
+  id             String      @id @default(cuid())
+  siteId         String
+  status         ScanStatus  @default(QUEUED)
+  trigger        ScanTrigger @default(MANUAL)
+  previousScanId String?
+  /// Aggregated counts + diff summary (new/resolved/persisting).
+  summary        Json?
+  error          String?
+  startedAt      DateTime?
+  finishedAt     DateTime?
+  createdAt      DateTime    @default(now())
+
+  site    Site     @relation(fields: [siteId], references: [id], onDelete: Cascade)
+  pages   Page[]
+  issues  Issue[]
+  reports Report[]
+
+  @@index([siteId, createdAt])
+}
+
+model Page {
+  id         String   @id @default(cuid())
+  scanId     String
+  url        String
+  pageType   PageType
+  title      String?
+  httpStatus Int?
+  error      String?
+  createdAt  DateTime @default(now())
+
+  scan   Scan    @relation(fields: [scanId], references: [id], onDelete: Cascade)
+  issues Issue[]
+
+  @@index([scanId])
+}
+
+model Issue {
+  id           String      @id @default(cuid())
+  scanId       String
+  pageId       String
+  /// Stable hash of (ruleId, page path, selector) used for scan-to-scan diffing.
+  fingerprint  String
+  ruleId       String
+  impact       Impact
+  wcagCriteria String[]
+  selector     String
+  html         String?
+  help         String
+  helpUrl      String?
+  change       IssueChange @default(NEW)
+  createdAt    DateTime    @default(now())
+
+  scan Scan @relation(fields: [scanId], references: [id], onDelete: Cascade)
+  page Page @relation(fields: [pageId], references: [id], onDelete: Cascade)
+
+  @@index([scanId, fingerprint])
+}
+
+model Report {
+  id        String       @id @default(cuid())
+  scanId    String
+  locale    String
+  format    ReportFormat
+  /// Path relative to REPORTS_DIR (TODO: object storage, e.g. S3-compatible).
+  path      String
+  createdAt DateTime     @default(now())
+
+  scan Scan @relation(fields: [scanId], references: [id], onDelete: Cascade)
+
+  @@unique([scanId, locale, format])
+}
